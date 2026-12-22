@@ -514,6 +514,27 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
+/// The filled area of a hatch and the length of the boundaries that take part in its fill, as
+/// AREA measures them: the loops the hatch's island style keeps, with odd parity.
+pub fn hatch_area_perimeter(hh: &cadcraft_doc::Hatch) -> (f64, f64) {
+    // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
+    // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
+    // that are the same boundary cancel), each measured exactly with its arcs.
+    let kept = cadcraft_render::hatch_fill_loop_indices(hh, 1e-3);
+    let geoms: Vec<Polyline> =
+        kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
+    let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
+    let mut total = (0.0, 0.0);
+    for (i, g) in geoms.iter().enumerate() {
+        // As the fill tests nesting: an edge's middle (a vertex may touch the loop around).
+        let probe = polys.get(i).and_then(|p| cadcraft_render::hatch_loop_probe(p));
+        let depth = probe.map_or(0, |pt| polys.iter().enumerate().filter(|(j, q)| *j != i && cadcraft_geom::point_in_polygon(q, pt)).count());
+        total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
+        total.1 += g.len();
+    }
+    total
+}
+
 /// Area and perimeter of a closed object (AREA's Object option).
 pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
     let d = s.doc()?;
@@ -537,24 +558,7 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // fall short as the ellipse flattens: 0.3% on a 100:1 one).
             (cadcraft_geom::PI * a * b, arc.arc_length_from(0.0, cadcraft_geom::TAU))
         }
-        EntityKind::Hatch(hh) => {
-            // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
-            // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
-            // that are the same boundary cancel), each measured exactly with its arcs.
-            let kept = cadcraft_render::hatch_fill_loop_indices(hh, 1e-3);
-            let geoms: Vec<Polyline> =
-                kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
-            let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
-            let mut total = (0.0, 0.0);
-            for (i, g) in geoms.iter().enumerate() {
-                // As the fill tests nesting: an edge's middle (a vertex may touch the loop around).
-                let probe = polys.get(i).and_then(|p| cadcraft_render::hatch_loop_probe(p));
-                let depth = probe.map_or(0, |pt| polys.iter().enumerate().filter(|(j, q)| *j != i && cadcraft_geom::point_in_polygon(q, pt)).count());
-                total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
-                total.1 += g.len();
-            }
-            total
-        }
+        EntityKind::Hatch(hh) => hatch_area_perimeter(hh),
         EntityKind::Region(r) => (r.area(), r.perimeter()),
         // Like an open polyline: the area closed by the chord, the perimeter its own length.
         EntityKind::Spline(sp) if sp.is_valid() => {

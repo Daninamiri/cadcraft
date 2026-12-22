@@ -219,15 +219,9 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
         }
         EntityKind::Hatch(hx) => {
             rows.push(row(crate::tl!("Pattern"), if hx.solid { crate::tl!("Solid").to_string() } else { hx.pattern.clone() }));
-            let area: f64 = hx
-                .loops
-                .iter()
-                .map(|lp| {
-                    let a = cadcraft_geom::Polyline { vertices: lp.vertices.clone(), closed: true }.area().abs();
-                    if lp.outer { a } else { -a }
-                })
-                .sum();
-            if area.is_finite() && area > 0.0 && hx.loops.iter().any(|lp| lp.outer) {
+            // The area as filled, with the hatch's island style and islands inside islands: as AREA gives it.
+            let (area, _) = cadcraft_engine::hatch_area_perimeter(hx);
+            if area.is_finite() && area > 0.0 {
                 rows.push(row(crate::tl!("Area"), f.area(area)));
             }
         }
@@ -415,6 +409,31 @@ mod tests {
         let length = number(&rows, "Length");
         assert!((length - coil).abs() < 0.01 * coil, "length {length}, coil {coil}");
         assert!(length > turns * std::f64::consts::TAU * r, "longer than its circles");
+    }
+
+    /// A hatch's area is the area it fills: picked inside a square around a ring of two circles,
+    /// the Normal style fills the inner circle again, so it counts back in; the Ignore style fills
+    /// the whole square.
+    #[test]
+    fn a_hatchs_area_follows_its_island_style_and_nested_islands() {
+        let hatched = |style: &str| {
+            let mut s = Session::new();
+            s.execute("rectang", &json!({ "p1": [0, 0], "p2": [100, 100] })).unwrap();
+            s.execute("circle", &json!({ "center": [50, 50], "radius": 30 })).unwrap();
+            s.execute("circle", &json!({ "center": [50, 50], "radius": 10 })).unwrap();
+            s.execute("hatch", &json!({ "points": [[5, 5]], "style": style })).unwrap();
+            let app = CadApp::new(s, crate::Services::default());
+            let doc = app.session.doc().unwrap();
+            let h = doc.model.handles().into_iter().find(|h| matches!(doc.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(_)))).unwrap();
+            let (title, rows, _) = describe(&app, h, None).unwrap();
+            assert_eq!(title, "Hatch");
+            number(&rows, "Area")
+        };
+        let (square, ring, inner) = (100.0 * 100.0, std::f64::consts::PI * 900.0, std::f64::consts::PI * 100.0);
+        let normal = hatched("normal");
+        assert!((normal - (square - ring + inner)).abs() < 0.01, "the inner circle is filled again: {normal}");
+        let ignore = hatched("ignore");
+        assert!((ignore - square).abs() < 0.01, "ignore fills the whole square: {ignore}");
     }
 
     /// A 3D polyline's length is measured along it, not in plan: a closed path up one side of a
